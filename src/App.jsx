@@ -141,6 +141,29 @@ async function sbSelect(table, query = "?select=*") {
   }
 }
 
+// PostgREST caps every response at 1,000 rows (the project's db-max-rows),
+// so a plain sbSelect on a growing table silently returns only the first
+// 1,000 rows. That is exactly what froze the survey log: survey_entries
+// passed 4,000 rows, the saves kept landing in the database, but the app
+// only ever received the first slice, so recent entries never appeared
+// and the success rate never moved. sbSelectAll pages through the whole
+// table in 1,000-row chunks instead. `orderBy` must give a deterministic
+// order (a date/timestamp column plus the id tiebreak) or pages could
+// overlap or skip rows between requests. If a later page fails, the rows
+// already fetched are returned rather than discarding the whole table.
+async function sbSelectAll(table, orderBy) {
+  if (!DB_CONFIGURED) return null;
+  const PAGE = 1000;
+  const all = [];
+  for (let offset = 0; ; offset += PAGE) {
+    const rows = await sbSelect(table, `?select=*&order=${orderBy}&limit=${PAGE}&offset=${offset}`);
+    if (rows === null) return all.length > 0 ? all : null;
+    all.push(...rows);
+    if (rows.length < PAGE) break;
+  }
+  return all;
+}
+
 // Upsert always sends the FULL row. That matches how this app already keeps
 // full objects in local state, and lets one function cover both "create"
 // and "update" (insert, or overwrite on primary-key conflict).
@@ -4624,18 +4647,21 @@ export default function App() {
           // with Postgres' snake_case column names, mapped to the app's
           // camelCase via employeeFromRow just below.
           sbSelect("employees", "?select=id,name,role,active,username,email,phone,location,bio,avatar_url,notify_email,notify_push,notify_weekly_summary,public_profile,verified"),
-          sbSelect("time_logs", "?select=*"),
-          sbSelect("survey_entries", "?select=*"),
-          sbSelect("shifts", "?select=*"),
-          sbSelect("task_logs", "?select=*"),
-          sbSelect("balance_submissions", "?select=*"),
+          // The row-growing tables go through sbSelectAll: a single
+          // sbSelect silently stops at 1,000 rows (see sbSelectAll above),
+          // which is what hid every recent survey entry from the app.
+          sbSelectAll("time_logs", "clock_in.asc,id.asc"),
+          sbSelectAll("survey_entries", "ts.asc,id.asc"),
+          sbSelectAll("shifts", "date.asc,id.asc"),
+          sbSelectAll("task_logs", "date.asc,id.asc"),
+          sbSelectAll("balance_submissions", "submitted_at.asc,id.asc"),
           sbSelect("settings", "?select=*&id=eq.global"),
           sbSelect("accounts", "?select=*"),
-          sbSelect("account_earnings", "?select=*"),
+          sbSelectAll("account_earnings", "date.asc,id.asc"),
           // [ADDED] Task pay records. If the task_payouts migration hasn't
           // been run yet this just comes back null and is treated as "no
           // payouts" — the app still loads normally.
-          sbSelect("task_payouts", "?select=*"),
+          sbSelectAll("task_payouts", "week_start.asc,id.asc"),
         ])
       : [null, [], [], [], [], [], [], [], [], []];
 
