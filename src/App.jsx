@@ -781,6 +781,28 @@ function earningsForWeek(submissions, nowMs, accounts) {
   });
   return any ? total : 0;
 }
+// [ADDED] Earnings for any picked date range (Admin -> Tasker view), so a
+// tasker's pay for a past period - e.g. the last two weeks, after the
+// weekly view has already reset - can still be pulled up. Same per-day
+// earningsByDate numbers behind the "Earned this week" tile, summed over
+// startKey..endKey (both "YYYY-MM-DD", inclusive), so any range that
+// matches a week ties out exactly with that week's tile.
+function earningsForRange(submissions, startKey, endKey, accounts) {
+  const map = earningsByDate(submissions, accounts);
+  let total = 0;
+  map.forEach((amt, dateKey) => {
+    if (dateKey >= startKey && dateKey <= endKey) total += amt;
+  });
+  return total;
+}
+// Date-key arithmetic for the range picker: shift a "YYYY-MM-DD" key by
+// whole days in local time (parseDateKeyLocal avoids the UTC-midnight
+// off-by-one a plain new Date("YYYY-MM-DD") would cause).
+function shiftDateKey(dateKey, days) {
+  const d = parseDateKeyLocal(dateKey);
+  d.setDate(d.getDate() + days);
+  return localDateKey(d.toISOString());
+}
 function fmtMoney(n) {
   const sign = n < 0 ? "-" : "";
   return `${sign}$${Math.abs(n).toFixed(2)}`;
@@ -4352,6 +4374,14 @@ function AdminTaskerViewTab({ employees, timeLogs, surveys, shifts, taskLogs, ta
   const [payBusy, setPayBusy] = useState(false);
   const [payMsg, setPayMsg] = useState("");
   useEffect(() => { setConfirmingPaid(false); setPayMsg(""); }, [empId]);
+  // [ADDED] Earnings-by-date range. Defaults to the last two full weeks
+  // (the two Mon-Sun weeks before the current one) - the period an admin
+  // most often needs after the weekly view has already reset. The picked
+  // range deliberately survives switching taskers, so each tasker's pay
+  // for the same period can be checked one after another.
+  const [rangePreset, setRangePreset] = useState("last2weeks");
+  const [customStart, setCustomStart] = useState(() => shiftDateKey(localDateKey(startOfWeek(Date.now()).toISOString()), -14));
+  const [customEnd, setCustomEnd] = useState(() => shiftDateKey(localDateKey(startOfWeek(Date.now()).toISOString()), -1));
   const emp = taskers.find((e) => e.id === empId);
   const now = Date.now();
 
@@ -4391,6 +4421,37 @@ function AdminTaskerViewTab({ employees, timeLogs, surveys, shifts, taskLogs, ta
   const subs = balanceSubmissions[emp.id] || [];
   const earnedWeek = earningsForWeek(subs, now, accounts);
 
+  // [ADDED] Resolve the picked preset into an inclusive date-key range.
+  const thisWeekStartKey = localDateKey(startOfWeek(now).toISOString());
+  const todayKey = localDateKey(new Date(now).toISOString());
+  let rangeStartKey, rangeEndKey;
+  if (rangePreset === "thisWeek") {
+    rangeStartKey = thisWeekStartKey;
+    rangeEndKey = shiftDateKey(thisWeekStartKey, 6);
+  } else if (rangePreset === "lastWeek") {
+    rangeStartKey = shiftDateKey(thisWeekStartKey, -7);
+    rangeEndKey = shiftDateKey(thisWeekStartKey, -1);
+  } else if (rangePreset === "last14days") {
+    rangeStartKey = shiftDateKey(todayKey, -13);
+    rangeEndKey = todayKey;
+  } else if (rangePreset === "custom") {
+    // Tolerate the two dates being picked in either order.
+    rangeStartKey = customStart <= customEnd ? customStart : customEnd;
+    rangeEndKey = customStart <= customEnd ? customEnd : customStart;
+  } else { // last2weeks - the two full Mon-Sun weeks before this one
+    rangeStartKey = shiftDateKey(thisWeekStartKey, -14);
+    rangeEndKey = shiftDateKey(thisWeekStartKey, -1);
+  }
+  const rangeEarned = earningsForRange(subs, rangeStartKey, rangeEndKey, accounts);
+  const rangeDaily = Array.from(earningsByDate(subs, accounts).entries())
+    .filter(([dateKey]) => dateKey >= rangeStartKey && dateKey <= rangeEndKey)
+    .sort((a, b) => b[0].localeCompare(a[0]));
+  const rangeMs = sessions
+    .filter((s) => { const k = localDateKey(s.clockIn); return k >= rangeStartKey && k <= rangeEndKey; })
+    .reduce((sum, s) => sum + sessionNetMs(s, now), 0);
+  const rangeEntries = entries.filter((e) => { const k = localDateKey(e.ts); return k >= rangeStartKey && k <= rangeEndKey; });
+  const rangeSuccess = rangeEntries.filter((e) => e.result === "successful").length;
+
   const noop = () => {};
 
   return (
@@ -4410,6 +4471,63 @@ function AdminTaskerViewTab({ employees, timeLogs, surveys, shifts, taskLogs, ta
         <StatTile label="Success rate (wk)" value={`${pct(weekSuccess, weekEntries.length)}%`} tone="teal" />
         <StatTile label="Earned this week" value={fmtMoney(earnedWeek)} tone="amber" />
       </StaggerGroup>
+
+      {/* [ADDED] Earnings by date — pick a period (or exact dates) and see
+          what this tasker earned in it, day by day. The weekly tiles above
+          reset every Monday; this is how past pay, e.g. the last two
+          weeks, is pulled back up. */}
+      <div className="orb-subhead">Earnings by date</div>
+      <div className="orb-filter-row">
+        <div className="orb-segment">
+          <button className={rangePreset === "thisWeek" ? "active" : ""} onClick={() => setRangePreset("thisWeek")}>This week</button>
+          <button className={rangePreset === "lastWeek" ? "active" : ""} onClick={() => setRangePreset("lastWeek")}>Last week</button>
+          <button className={rangePreset === "last2weeks" ? "active" : ""} onClick={() => setRangePreset("last2weeks")}>Last two weeks</button>
+          <button className={rangePreset === "last14days" ? "active" : ""} onClick={() => setRangePreset("last14days")}>Last 14 days</button>
+          <button className={rangePreset === "custom" ? "active" : ""} onClick={() => setRangePreset("custom")}>Pick dates</button>
+        </div>
+      </div>
+      {rangePreset === "custom" && (
+        <div className="orb-filter-row">
+          <label className="orb-date-pick">
+            From
+            <input type="date" className="orb-input" value={customStart} max={todayKey} onChange={(e) => e.target.value && setCustomStart(e.target.value)} />
+          </label>
+          <label className="orb-date-pick">
+            To
+            <input type="date" className="orb-input" value={customEnd} max={todayKey} onChange={(e) => e.target.value && setCustomEnd(e.target.value)} />
+          </label>
+        </div>
+      )}
+      <div className="orb-hint" style={{ marginTop: 6 }}>
+        {emp.name} · {fmtDate(parseDateKeyLocal(rangeStartKey))} – {fmtDate(parseDateKeyLocal(rangeEndKey))}
+      </div>
+      <StaggerGroup className="orb-stat-row">
+        <StatTile label="Earned in range" value={fmtMoney(rangeEarned)} tone="amber" />
+        <StatTile label="Hours worked" value={fmtHM(rangeMs)} tone="neutral" />
+        <StatTile label="Surveys" value={String(rangeEntries.length)} tone="neutral" />
+        <StatTile label="Success rate" value={`${pct(rangeSuccess, rangeEntries.length)}%`} tone="teal" />
+      </StaggerGroup>
+      {rangeDaily.length === 0 ? (
+        <div className="orb-empty">No earnings recorded for {emp.name} in this period.</div>
+      ) : (
+        <div className="orb-table-wrap">
+          <table className="orb-table">
+            <thead><tr><th>Day</th><th>Earned</th></tr></thead>
+            <tbody>
+              {rangeDaily.map(([dateKey, amt]) => (
+                <tr key={dateKey}>
+                  <td>{fmtDayHeading(dateKey)}</td>
+                  <td className="orb-num">{fmtMoney(amt)}</td>
+                </tr>
+              ))}
+              <tr>
+                <td><strong>Total</strong></td>
+                <td className="orb-num"><strong>{fmtMoney(rangeEarned)}</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* [ADDED] Task pay — tasks are paid the Friday after the week they
           were done, so finished weeks stay in the tasker's Task log until
@@ -6046,6 +6164,8 @@ html, body { overflow-x: hidden; }
 .orb-add-row-pin { grid-template-columns: 2fr 1fr 1fr auto auto auto; }
 .orb-pin-edit-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
 .orb-filter-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 4px; }
+.orb-date-pick { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--ink-soft); }
+.orb-date-pick .orb-input { width: auto; }
 .orb-filter-row .orb-input { width: auto; min-width: 170px; }
 .orb-segment { display: flex; border: 1px solid var(--line-strong); border-radius: 4px; overflow: hidden; }
 .orb-segment button { padding: 8px 12px; background: var(--surface-translucent); border: none; border-right: 1px solid var(--line-strong); font-family: inherit; font-size: 12.5px; font-weight: 600; color: var(--ink-soft); cursor: pointer; transition: background-color var(--hover-speed) ease, color var(--hover-speed) ease; }
