@@ -782,7 +782,7 @@ function earningsForWeek(submissions, nowMs, accounts) {
   return any ? total : 0;
 }
 // [ADDED] Earnings for any picked date range (Admin -> Tasker view), so a
-// tasker's pay for a past period - e.g. the last two weeks, after the
+// tasker's pay for a past period - e.g. the previous week, after the
 // weekly view has already reset - can still be pulled up. Same per-day
 // earningsByDate numbers behind the "Earned this week" tile, summed over
 // startKey..endKey (both "YYYY-MM-DD", inclusive), so any range that
@@ -4374,14 +4374,14 @@ function AdminTaskerViewTab({ employees, timeLogs, surveys, shifts, taskLogs, ta
   const [payBusy, setPayBusy] = useState(false);
   const [payMsg, setPayMsg] = useState("");
   useEffect(() => { setConfirmingPaid(false); setPayMsg(""); }, [empId]);
-  // [ADDED] Earnings-by-date range. Defaults to the last two full weeks
-  // (the two Mon-Sun weeks before the current one) - the period an admin
-  // most often needs after the weekly view has already reset. The picked
-  // range deliberately survives switching taskers, so each tasker's pay
-  // for the same period can be checked one after another.
-  const [rangePreset, setRangePreset] = useState("last2weeks");
-  const [customStart, setCustomStart] = useState(() => shiftDateKey(localDateKey(startOfWeek(Date.now()).toISOString()), -14));
-  const [customEnd, setCustomEnd] = useState(() => shiftDateKey(localDateKey(startOfWeek(Date.now()).toISOString()), -1));
+  // [ADDED] Earnings-by-date range: the admin picks any From/To dates and
+  // sees what the tasker earned in that period - no fixed window. It
+  // starts on the previous Mon-Sun week (the period most often needed
+  // after the weekly view resets) and the picked dates deliberately
+  // survive switching taskers, so each tasker's pay for the same period
+  // can be checked one after another.
+  const [pickedStart, setPickedStart] = useState(() => shiftDateKey(localDateKey(startOfWeek(Date.now()).toISOString()), -7));
+  const [pickedEnd, setPickedEnd] = useState(() => shiftDateKey(localDateKey(startOfWeek(Date.now()).toISOString()), -1));
   const emp = taskers.find((e) => e.id === empId);
   const now = Date.now();
 
@@ -4421,27 +4421,10 @@ function AdminTaskerViewTab({ employees, timeLogs, surveys, shifts, taskLogs, ta
   const subs = balanceSubmissions[emp.id] || [];
   const earnedWeek = earningsForWeek(subs, now, accounts);
 
-  // [ADDED] Resolve the picked preset into an inclusive date-key range.
-  const thisWeekStartKey = localDateKey(startOfWeek(now).toISOString());
-  const todayKey = localDateKey(new Date(now).toISOString());
-  let rangeStartKey, rangeEndKey;
-  if (rangePreset === "thisWeek") {
-    rangeStartKey = thisWeekStartKey;
-    rangeEndKey = shiftDateKey(thisWeekStartKey, 6);
-  } else if (rangePreset === "lastWeek") {
-    rangeStartKey = shiftDateKey(thisWeekStartKey, -7);
-    rangeEndKey = shiftDateKey(thisWeekStartKey, -1);
-  } else if (rangePreset === "last14days") {
-    rangeStartKey = shiftDateKey(todayKey, -13);
-    rangeEndKey = todayKey;
-  } else if (rangePreset === "custom") {
-    // Tolerate the two dates being picked in either order.
-    rangeStartKey = customStart <= customEnd ? customStart : customEnd;
-    rangeEndKey = customStart <= customEnd ? customEnd : customStart;
-  } else { // last2weeks - the two full Mon-Sun weeks before this one
-    rangeStartKey = shiftDateKey(thisWeekStartKey, -14);
-    rangeEndKey = shiftDateKey(thisWeekStartKey, -1);
-  }
+  // [ADDED] The picked dates are the range - any period at all, picked in
+  // either order.
+  const rangeStartKey = pickedStart <= pickedEnd ? pickedStart : pickedEnd;
+  const rangeEndKey = pickedStart <= pickedEnd ? pickedEnd : pickedStart;
   const rangeEarned = earningsForRange(subs, rangeStartKey, rangeEndKey, accounts);
   const rangeDaily = Array.from(earningsByDate(subs, accounts).entries())
     .filter(([dateKey]) => dateKey >= rangeStartKey && dateKey <= rangeEndKey)
@@ -4472,32 +4455,21 @@ function AdminTaskerViewTab({ employees, timeLogs, surveys, shifts, taskLogs, ta
         <StatTile label="Earned this week" value={fmtMoney(earnedWeek)} tone="amber" />
       </StaggerGroup>
 
-      {/* [ADDED] Earnings by date — pick a period (or exact dates) and see
-          what this tasker earned in it, day by day. The weekly tiles above
-          reset every Monday; this is how past pay, e.g. the last two
-          weeks, is pulled back up. */}
+      {/* [ADDED] Earnings by date — pick any From/To dates and see what
+          this tasker earned in that period, day by day. The weekly tiles
+          above reset every Monday; this is how past pay for any period
+          (e.g. the previous week) is pulled back up. */}
       <div className="orb-subhead">Earnings by date</div>
       <div className="orb-filter-row">
-        <div className="orb-segment">
-          <button className={rangePreset === "thisWeek" ? "active" : ""} onClick={() => setRangePreset("thisWeek")}>This week</button>
-          <button className={rangePreset === "lastWeek" ? "active" : ""} onClick={() => setRangePreset("lastWeek")}>Last week</button>
-          <button className={rangePreset === "last2weeks" ? "active" : ""} onClick={() => setRangePreset("last2weeks")}>Last two weeks</button>
-          <button className={rangePreset === "last14days" ? "active" : ""} onClick={() => setRangePreset("last14days")}>Last 14 days</button>
-          <button className={rangePreset === "custom" ? "active" : ""} onClick={() => setRangePreset("custom")}>Pick dates</button>
-        </div>
+        <label className="orb-date-pick">
+          From
+          <input type="date" className="orb-input" value={pickedStart} onChange={(e) => e.target.value && setPickedStart(e.target.value)} />
+        </label>
+        <label className="orb-date-pick">
+          To
+          <input type="date" className="orb-input" value={pickedEnd} onChange={(e) => e.target.value && setPickedEnd(e.target.value)} />
+        </label>
       </div>
-      {rangePreset === "custom" && (
-        <div className="orb-filter-row">
-          <label className="orb-date-pick">
-            From
-            <input type="date" className="orb-input" value={customStart} max={todayKey} onChange={(e) => e.target.value && setCustomStart(e.target.value)} />
-          </label>
-          <label className="orb-date-pick">
-            To
-            <input type="date" className="orb-input" value={customEnd} max={todayKey} onChange={(e) => e.target.value && setCustomEnd(e.target.value)} />
-          </label>
-        </div>
-      )}
       <div className="orb-hint" style={{ marginTop: 6 }}>
         {emp.name} · {fmtDate(parseDateKeyLocal(rangeStartKey))} – {fmtDate(parseDateKeyLocal(rangeEndKey))}
       </div>
